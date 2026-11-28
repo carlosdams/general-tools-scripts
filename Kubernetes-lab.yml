@@ -1,0 +1,388 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: Create 2 Ubuntu 24.04 EC2 instances sharing the same key pair and Subnet, with Kubernetes installed as explained in Linux Foundation course LFD259.
+Parameters:
+  WorkstationIp:
+    Type: String
+    Description: The IP address of the workstation that can RDP and SSH into the instances. Keep 0.0.0.0/0 to allow any IP address.
+    Default: '0.0.0.0/0'
+    MinLength: 9
+    MaxLength: 18
+    AllowedPattern: "(\\d{1,3})\\.(\\d{1,3})\\.(\\d{1,3})\\.(\\d{1,3})/(\\d{1,2})"
+    ConstraintDescription: must be a valid IP address of the form x.x.x.x/x
+  AmiAliasUbuntuServer1:
+    Description: AMI alias of Ubuntu 24.04 Server 1
+    Type: 'AWS::SSM::Parameter::Value<AWS::EC2::Image::Id>'
+    Default: '/aws/service/marketplace/prod-ib2w5aw4ynhey/latest'
+    #/aws/service/marketplace/prod-ib2w5aw4ynhey/ubuntu-24.04-lts-20250731
+  AmiAliasUbuntuServer2:
+    Description: AMI alias of of Ubuntu 24.04 Server 2
+    Type: 'AWS::SSM::Parameter::Value<AWS::EC2::Image::Id>'
+    Default: '/aws/service/marketplace/prod-ib2w5aw4ynhey/latest'
+  ScriptsBucketName:
+    Description: Private S3 bucket containing the Kubernetes installation scripts
+    Type: String
+    AllowedPattern: ".+"
+  ScriptsPrefix:
+    Description: S3 key prefix containing the Kubernetes installation scripts
+    Type: String
+    Default: Kubernetes_install_scripts
+    AllowedPattern: ".+"
+  CidrBlockVPC:
+    Description: CIDR block of the VPC
+    Type: 'String'
+    Default: '172.20.0.0/16'
+    MinLength: 9
+    MaxLength: 18
+    AllowedPattern: "(\\d{1,3})\\.(\\d{1,3})\\.(\\d{1,3})\\.(\\d{1,3})/(\\d{1,2})"
+    ConstraintDescription: must be a valid IP address block of the form x.x.x.x/x
+  CidrBlockSubnet:
+    Description: CIDR block of the Public Subnet
+    Type: 'String'
+    Default: '172.20.0.0/24'
+    MinLength: 9
+    MaxLength: 18
+    AllowedPattern: "(\\d{1,3})\\.(\\d{1,3})\\.(\\d{1,3})\\.(\\d{1,3})/(\\d{1,2})"
+    ConstraintDescription: must be a valid IP address block of the form x.x.x.x/x
+  PrivateAddressUbuntuServer1:
+    Description: Private IP Address of Ubuntu Server-1
+    Type: 'String'
+    Default: '172.20.0.10'
+    MinLength: 7
+    MaxLength: 15
+    AllowedPattern: "(\\d{1,3})\\.(\\d{1,3})\\.(\\d{1,3})\\.(\\d{1,3})"
+    ConstraintDescription: must be a valid IP address of the form x.x.x.x
+  PrivateAddressUbuntuServer2:
+    Description: Private IP Address of Ubuntu Server-2
+    Type: 'String'
+    Default: '172.20.0.20'
+    MinLength: 7
+    MaxLength: 15
+    AllowedPattern: "(\\d{1,3})\\.(\\d{1,3})\\.(\\d{1,3})\\.(\\d{1,3})"
+    ConstraintDescription: must be a valid IP address of the form x.x.x.x
+  CidrBlockWebAccess:
+    Description: CIDR block of the network that can access the Web ports of Ubuntu Server-1 and Ubuntu Server-2
+    Type: 'String'
+    Default: '0.0.0.0/0'
+    MinLength: 9
+    MaxLength: 18
+    AllowedPattern: "(\\d{1,3})\\.(\\d{1,3})\\.(\\d{1,3})\\.(\\d{1,3})/(\\d{1,2})"
+    ConstraintDescription: must be a valid IP address block of the form x.x.x.x/x - Keep 0.0.0.0/0 to allow any IP address.
+  EnableAllAccess:
+    Description: Enable all access (true) or block all access (false)
+    Type: String
+    Default: "false"
+    AllowedValues:
+      - "true"
+      - "false"
+  CidrBlockAllAccess:
+    Description: CIDR block of the network that can access all ports of Ubuntu Server-1 and Ubuntu Server-2
+    Type: 'String'
+    Default: '0.0.0.0/0'
+    MinLength: 9
+    MaxLength: 18
+    AllowedPattern: "(\\d{1,3})\\.(\\d{1,3})\\.(\\d{1,3})\\.(\\d{1,3})/(\\d{1,2})"
+    ConstraintDescription: must be a valid IP address block of the form x.x.x.x/x - Keep 0.0.0.0/0 to allow any IP address.
+  UbuntuServerInstanceType:
+    Description: EC2 Instance type of Ubuntu Servers
+    Type: String
+    Default: t3.large
+    AllowedValues:
+    - t3.large
+    - t2.large #2vCPU and 8GB RAM
+    - t2.xlarge #4vCPU and 16GB RAM
+    ConstraintDescription: must be a valid EC2 instance type.
+  UbuntuServer1InstanceMarketTypeParameter:
+   Description: Choose between on-demand and spot instances for Ubuntu Server 1.
+   Type: String
+   Default: spot
+   AllowedValues:
+    - spot
+    - on-demand
+  UbuntuServer2InstanceMarketTypeParameter:
+   Description: Choose between on-demand and spot instances for Ubuntu Server 2.
+   Type: String
+   Default: spot
+   AllowedValues:
+    - spot
+    - on-demand
+
+Conditions:
+  UbuntuServer1IsOnDemand:
+    !Equals [!Ref UbuntuServer1InstanceMarketTypeParameter, "on-demand"]
+  UbuntuServer2IsOnDemand:
+    !Equals [!Ref UbuntuServer2InstanceMarketTypeParameter, "on-demand"]
+  AllowAllAccessCondition:
+    !Equals [!Ref EnableAllAccess, "true"]
+
+Resources:
+  ScriptsInstanceRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: ec2.amazonaws.com
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: DownloadKubernetesScripts
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: s3:GetObject
+                Resource: !Sub 'arn:aws:s3:::${ScriptsBucketName}/${ScriptsPrefix}/*'
+
+  ScriptsInstanceProfile:
+    Type: AWS::IAM::InstanceProfile
+    Properties:
+      Roles:
+        - !Ref ScriptsInstanceRole
+
+  LabVPC:
+    Type: AWS::EC2::VPC
+    Properties:
+      CidrBlock: !Ref CidrBlockVPC
+      EnableDnsHostnames: true
+      EnableDnsSupport: true
+      InstanceTenancy: default
+      Tags:
+        - Key: Name
+          Value: LabVPC
+  Subnet:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref LabVPC
+      CidrBlock: !Ref CidrBlockSubnet
+      AvailabilityZone: !Select
+        - 0
+        - !GetAZs
+          Ref: 'AWS::Region'
+      Tags:
+        - Key: Name
+          Value: LabSubnet
+  InternetGateway:
+    Type: AWS::EC2::InternetGateway
+    Properties:
+      Tags:
+      - Key: Name
+        Value: !Join [ '-', [ !Ref LabVPC, 'igw']]
+  AttachGateway:
+    Type: AWS::EC2::VPCGatewayAttachment
+    Properties:
+      VpcId: !Ref LabVPC
+      InternetGatewayId: !Ref InternetGateway
+  RouteTable:
+    Type: AWS::EC2::RouteTable
+    Properties:
+      VpcId: !Ref LabVPC
+  Route:
+    Type: AWS::EC2::Route
+    DependsOn: AttachGateway
+    Properties:
+      RouteTableId: !Ref RouteTable
+      DestinationCidrBlock: "0.0.0.0/0"
+      GatewayId: !Ref InternetGateway
+  SubnetRouteTableAssociation:
+    Type: "AWS::EC2::SubnetRouteTableAssociation"
+    Properties:
+      RouteTableId: !Ref RouteTable
+      SubnetId: !Ref Subnet
+  KeyNameToUse:
+    Description: New EC2 Key pair that will be saved on Parameter Store
+    Type: AWS::EC2::KeyPair
+    Properties:
+      KeyName: KubernetesKeyLab
+      Tags:
+        - Key: "Name"
+          Value: !Join [ '', [ "Key Pair from " , !Sub "${AWS::StackName}"] ]
+
+  UbuntuServerSecurityGroup:
+    Type: 'AWS::EC2::SecurityGroup'
+    Properties:
+      GroupDescription: Enable SSH access via port 22
+      VpcId: !Ref LabVPC
+      SecurityGroupIngress:
+        - IpProtocol: icmp
+          FromPort: 8
+          ToPort: -1
+          CidrIp: !Sub ${WorkstationIp}
+        - IpProtocol: tcp
+          FromPort: '22'
+          ToPort: '22'
+          CidrIp: !Sub ${WorkstationIp}
+        - IpProtocol: tcp
+          FromPort: '443'
+          ToPort: '443'
+          CidrIp: !Sub ${WorkstationIp}
+
+
+  UbuntuServerSecurityGroupSelfIngress:
+    Type: AWS::EC2::SecurityGroupIngress
+    Properties:
+      GroupId: !Ref UbuntuServerSecurityGroup
+      IpProtocol: -1 # Allow all protocols
+      FromPort: 0
+      ToPort: 65535
+      SourceSecurityGroupId: !Ref UbuntuServerSecurityGroup # Allow all traffic within the security group
+
+  UbuntuServerSecurityGroupAllAccessIngressRule:
+    Type: AWS::EC2::SecurityGroupIngress
+    Properties:
+      GroupId: !Ref UbuntuServerSecurityGroup
+      IpProtocol: -1
+      FromPort: 0
+      ToPort: 65535
+      CidrIp: !If
+        - AllowAllAccessCondition
+        - !Ref CidrBlockAllAccess
+        - '0.0.0.0/32'
+
+  UbuntuServer1LaunchTemplate:
+      Type: AWS::EC2::LaunchTemplate
+      Properties:
+        LaunchTemplateName: UbuntuServer1InstanceLaunchTemplate
+        LaunchTemplateData:
+          ImageId: !Ref AmiAliasUbuntuServer1
+          IamInstanceProfile:
+            Name: !Ref ScriptsInstanceProfile
+          InstanceMarketOptions:
+            !If
+                - UbuntuServer1IsOnDemand
+                - !Ref "AWS::NoValue"
+                - MarketType:
+                    Ref: UbuntuServer1InstanceMarketTypeParameter
+
+  UbuntuServer1Instance:
+    Type: 'AWS::EC2::Instance'
+    Properties:
+      KeyName: !Ref KeyNameToUse
+      InstanceType: !Ref UbuntuServerInstanceType
+      LaunchTemplate:
+        Version: 1
+        LaunchTemplateId: !Ref UbuntuServer1LaunchTemplate
+      Tags:
+        - Key: "Name"
+          Value: !Join [ '', [ "Ubuntu Server 1 from " , !Ref AmiAliasUbuntuServer1] ]
+      NetworkInterfaces:
+        - DeleteOnTermination: 'true'
+          DeviceIndex: '0'
+          SubnetId: !Ref Subnet
+          PrivateIpAddress: !Ref PrivateAddressUbuntuServer1
+          GroupSet:
+            - Ref: UbuntuServerSecurityGroup
+      BlockDeviceMappings:
+        - DeviceName: /dev/sda1
+          Ebs:
+            VolumeSize: 24
+            VolumeType: gp3
+      UserData: !Base64 #Replace the hostname here
+        'Fn::Sub': |
+          #!/bin/bash -xe
+          hostnamectl set-hostname --static cp
+          echo "preserve_hostname: true" >> /etc/cloud/cloud.cfg
+          apt-get update
+          apt-get install -y curl gnupg unzip
+          curl -fsSL https://awscli.amazonaws.com/awscli-exe-linux-x86_64.zip -o /tmp/awscliv2.zip
+          unzip -q /tmp/awscliv2.zip -d /tmp
+          bash /tmp/aws/install
+
+          for attempt in 1 2 3 4 5; do
+            aws s3 cp s3://${ScriptsBucketName}/${ScriptsPrefix}/k8s_control_plane.sh /home/ubuntu/k8s_control_plane.sh && break
+            sleep 15
+          done
+
+          test -s /home/ubuntu/k8s_control_plane.sh
+          chown ubuntu:ubuntu /home/ubuntu/k8s_control_plane.sh
+          chmod 0755 /home/ubuntu/k8s_control_plane.sh
+          su - ubuntu -c 'bash /home/ubuntu/k8s_control_plane.sh' | tee /home/ubuntu/cp.out
+
+  UbuntuServer1EIP:
+    Type: AWS::EC2::EIP
+    Properties:
+      Domain: vpc
+      InstanceId: !Ref UbuntuServer1Instance
+
+# Ubuntu Server 2
+
+  UbuntuServer2LaunchTemplate:
+      Type: AWS::EC2::LaunchTemplate
+      Properties:
+        LaunchTemplateName: UbuntuServer2InstanceLaunchTemplate
+        LaunchTemplateData:
+          ImageId: !Ref AmiAliasUbuntuServer2
+          IamInstanceProfile:
+            Name: !Ref ScriptsInstanceProfile
+          InstanceMarketOptions:
+            !If
+                - UbuntuServer2IsOnDemand
+                - !Ref "AWS::NoValue"
+                - MarketType:
+                    Ref: UbuntuServer2InstanceMarketTypeParameter
+
+  UbuntuServer2Instance:
+    Type: 'AWS::EC2::Instance'
+    Properties:
+      KeyName: !Ref KeyNameToUse
+      InstanceType: !Ref UbuntuServerInstanceType
+      LaunchTemplate:
+        Version: 1
+        LaunchTemplateId: !Ref UbuntuServer2LaunchTemplate
+      Tags:
+        - Key: "Name"
+          Value: !Join [ '', [ "Ubuntu Server 2 from " , !Ref AmiAliasUbuntuServer2] ]
+      NetworkInterfaces:
+        - DeleteOnTermination: 'true'
+          DeviceIndex: '0'
+          SubnetId: !Ref Subnet
+          PrivateIpAddress: !Ref PrivateAddressUbuntuServer2
+          GroupSet:
+            - Ref: UbuntuServerSecurityGroup
+      BlockDeviceMappings:
+        - DeviceName: /dev/sda1
+          Ebs:
+            VolumeSize: 15
+            VolumeType: gp3
+      UserData: !Base64 #Replace the hostname here
+        'Fn::Sub': |
+          #!/bin/bash -xe
+          hostnamectl set-hostname --static worker
+          echo "preserve_hostname: true" >> /etc/cloud/cloud.cfg
+          apt-get update
+          apt-get install -y curl gnupg unzip
+          curl -fsSL https://awscli.amazonaws.com/awscli-exe-linux-x86_64.zip -o /tmp/awscliv2.zip
+          unzip -q /tmp/awscliv2.zip -d /tmp
+          bash /tmp/aws/install
+
+          for attempt in 1 2 3 4 5; do
+            aws s3 cp s3://${ScriptsBucketName}/${ScriptsPrefix}/k8s_worker.sh /home/ubuntu/k8s_worker.sh && break
+            sleep 15
+          done
+
+          test -s /home/ubuntu/k8s_worker.sh
+          chown ubuntu:ubuntu /home/ubuntu/k8s_worker.sh
+          chmod 0755 /home/ubuntu/k8s_worker.sh
+          su - ubuntu -c 'bash /home/ubuntu/k8s_worker.sh' | tee /home/ubuntu/worker.out
+
+
+  UbuntuServer2EIP:
+    Type: AWS::EC2::EIP
+    Properties:
+      Domain: vpc
+      InstanceId: !Ref UbuntuServer2Instance
+
+Outputs:
+  VpcId:
+    Description: The VPC ID
+    Value: !Ref LabVPC
+  UbuntuServer1PublicIP:
+    Description: The Public IP address of Ubuntu Server 1
+    Value: !GetAtt UbuntuServer1EIP.PublicIp
+    Export:
+      Name: !Sub "${AWS::StackName}-UbuntuServer1-PublicIp"
+  UbuntuServer2PublicIP:
+    Description: The Public IP address of Ubuntu Server 2
+    Value: !GetAtt UbuntuServer2EIP.PublicIp
+    Export:
+      Name: !Sub "${AWS::StackName}-UbuntuServer2-PublicIp"
