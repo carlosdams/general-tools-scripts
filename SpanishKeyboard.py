@@ -1,20 +1,20 @@
-##!/usr/bin/env python
+#!/usr/bin/env python3
 """
 This program copies Spanish accented letters (i.e. Á, é, ó), ñ, and punctuation like "¿" to the clipboard, there are two uses:
-1. Run the program without passing any argument, it copies all the Spanish accented letters uppercase and lowercase, ñ, and the punctuation, 
+1. Run the program without passing any argument, it copies all the Spanish accented letters uppercase and lowercase, ñ, and the punctuation,
 2. Run the program passing one or multiple of the following characters: aeioun?, it will copy all Spanish accented letters related to the passed letter, uppercase and lowercase
 Dependency: it needs pyperclip module installed to access the clipboard, and Windows clipboard history enabled
 """
-import os, sys, time
+import sys
+import time
+
 try:
     import pyperclip
 except ModuleNotFoundError:
-    print("Module pyperclip is not installed")
-    os.system("pause")
+    pyperclip = None
 
-#Parameter letter currently does not have any use, it might have a use in the future
-def get_spanish_letters(letter = None):
-    
+def get_spanish_letters():
+
     #Storing all accented Spanish letters, ñ, and ¿¡
     all_spanish_letters = {"a" : ("Á", "á"), #2
                            "e" : ("É", "é"), #2
@@ -38,7 +38,7 @@ def get_spanish_letters(letter = None):
         for element in sys.argv[1:]:
             letter_fixed = element.lower()
             if len(letter_fixed) > 1: # In case user entered many letters without whitespace
-                for char in letter_fixed: 
+                for char in letter_fixed:
                     list_of_letters.append(char)
             else:
                 list_of_letters.append(letter_fixed)
@@ -49,9 +49,17 @@ def get_spanish_letters(letter = None):
                     print(item)
                     time.sleep(0.3)
                 print(f"Copied the Spanish letters associated with {letter},")
-        print(f"Check clipboard history with windows key + v")   
-    
-    os.system("pause") #To give enough time for user to check the screen
+        print(f"Check clipboard history with windows key + v")
 
-#TODO considering using propmt_toolkit, pyinputplus or click for prompting the user for the letter
-get_spanish_letters()
+def main():
+    if pyperclip is None:
+        print("Module pyperclip is not installed.", file=sys.stderr)
+        return 1
+
+    get_spanish_letters()
+    input("Press Enter to exit...")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
